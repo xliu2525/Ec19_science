@@ -87,9 +87,40 @@ if __name__=="__main__":
         help="Path to the output FASTA file where recoded sequences will be saved."
     )
     
+    parser.add_argument(
+        "--if_exists",
+        type=str,
+        default="overwrite",
+        choices=["skip", "overwrite", "append"],
+        help="What to do if --outfile already exists. 'skip': exit without running. "
+            "'overwrite': redesign all sequences and replace the file. "
+            "'append': design only input sequences not yet in the outfile and append them.",
+    )
+
     args = parser.parse_args()
-    
-    # Load the model 
+
+    # Read in fasta file
+    headers,seqs=read_fasta(args.infile)
+
+    append = False
+    if os.path.exists(args.outfile):
+        if args.if_exists == "skip":
+            print(f"The file '{args.outfile}' exists. Use --if_exists overwrite/append to rerun.")
+            sys.exit(0)
+        elif args.if_exists == "append":
+            # Design headers start with the input label followed by "_", e.g. P0A940_bamA_..._autoregressive
+            done_labels, _ = read_fasta(args.outfile)
+            todo = [(h, s) for h, s in zip(headers, seqs)
+                    if not any(d.startswith(h + "_") for d in done_labels)]
+            if not todo:
+                print(f"All {len(headers)} input sequences already designed in '{args.outfile}'.")
+                sys.exit(0)
+            headers = [h for h, _ in todo]
+            seqs = [s for _, s in todo]
+            print(f"Appending {len(headers)} new sequences: {headers}")
+            append = True
+
+    # Load the model
     # Use the GPU if available
     device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 
@@ -97,9 +128,6 @@ if __name__=="__main__":
     mpnn_model = init_mpnn_model("/orcd/compute/so3/001/xiaonanl/Code")
     esm_model, esm_alphabet = esm.pretrained.esm2_t33_650M_UR50D()
     esm_model.eval().to(device)
-    
-    # Read in fasta file
-    headers,seqs=read_fasta(args.infile)
       
     # Collect designs from all sequences: {design_name: design_seq}
     designs={}
@@ -146,4 +174,9 @@ if __name__=="__main__":
             designs.update({f"{header}_{k}_autoregressive": v for k, v in design.items()})
 
     check_recoded_sequences(designs=designs, residue=args.residue)
-    write_fasta(list(designs.values()), list(designs.keys()), out_fp=args.outfile)
+    if append:
+        with open(args.outfile, "a") as f:
+            for label, seq in designs.items():
+                f.write(f">{label}\n{seq}\n")
+    else:
+        write_fasta(list(designs.values()), list(designs.keys()), out_fp=args.outfile)

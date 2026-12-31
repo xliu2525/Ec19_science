@@ -7,7 +7,7 @@ import torch
 
 from lm_design import SimultaneousEsmRecoder, AutoregressiveEsmRecoder, \
     GibbsEsmRecoder, SimultaneousMsaTransRecoder, AutoregressiveMsaTransRecoder 
-from utils import save_designs_to_fasta, check_recoded_sequences
+from utils import save_designs_to_fasta, check_recoded_sequences, read_fasta, write_fasta
 
 
 if __name__ == '__main__':
@@ -168,11 +168,35 @@ if __name__ == '__main__':
     )
 
 
+    parser.add_argument(
+        "--if_exists",
+        type=str,
+        default="skip",
+        choices=["skip", "overwrite", "append"],
+        help="What to do if --outfile already exists. 'skip': exit without running. "
+            "'overwrite': redesign all sequences and replace the file. "
+            "'append': design only input sequences not yet in the outfile and append them.",
+    )
+
     args = parser.parse_args()
 
+    seq_file = args.infile
     if os.path.exists(args.outfile):
-        print(f"The file '{args.outfile}' exists.")
-        sys.exit(0) 
+        if args.if_exists == "skip":
+            print(f"The file '{args.outfile}' exists. Use --if_exists overwrite/append to rerun.")
+            sys.exit(0)
+        elif args.if_exists == "append":
+            # Design headers start with the input label followed by "_", e.g. P0A940_bamA_MsaTransformer_...
+            done_labels, _ = read_fasta(args.outfile)
+            in_labels, in_seqs = read_fasta(args.infile)
+            todo = [(l, s) for l, s in zip(in_labels, in_seqs)
+                    if not any(d.startswith(l + "_") for d in done_labels)]
+            if not todo:
+                print(f"All {len(in_labels)} input sequences already designed in '{args.outfile}'.")
+                sys.exit(0)
+            print(f"Appending {len(todo)} new sequences: {[l for l, _ in todo]}")
+            seq_file = args.outfile + ".todo.fasta"
+            write_fasta(seqs=[s for _, s in todo], headers=[l for l, _ in todo], out_fp=seq_file)
 
     if (args.scheme == "gibbs") and (args.spatial_neighbors):
         raise NotImplementedError
@@ -198,7 +222,7 @@ if __name__ == '__main__':
         model, alphabet = esm.pretrained.esm_msa1b_t12_100M_UR50S()
 
     recoder_kwargs = dict(
-        seq_file=args.infile,
+        seq_file=seq_file,
         msa_dir=args.msa_dir,
         structure_dir=args.structure_dir,
         confind_dir=args.confind_dir,
@@ -227,7 +251,14 @@ if __name__ == '__main__':
         designs = design_method.recode()
 
     check_recoded_sequences(designs=designs, residue=args.residue)
-    save_designs_to_fasta(designs=designs, outpath=args.outfile)
+    if seq_file != args.infile:
+        # Append mode: add new designs to the existing outfile, then remove the temp input
+        with open(args.outfile, "a") as f:
+            for label, seq in designs.items():
+                f.write(f">{label}\n{seq}\n")
+        os.remove(seq_file)
+    else:
+        save_designs_to_fasta(designs=designs, outpath=args.outfile)
 
 
 
